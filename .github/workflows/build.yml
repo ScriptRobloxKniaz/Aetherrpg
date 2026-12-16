@@ -27,12 +27,23 @@ jobs:
         with:
           gradle-version: 8.9
 
+      # Если проект загружен как zip — распаковываем
+      - name: Unzip project if needed
+        run: |
+          if [ -z "$(find . -name settings.gradle.kts | head -n 1)" ]; then
+            Z=$(find . -iname 'SteamFreeGameClaimer*.zip' | head -n 1)
+            if [ -n "$Z" ]; then unzip -q "$Z" -d _unzipped; fi
+          fi
+
       # Ищем папку, где лежит settings.gradle.kts (работает и если проект в подпапке)
       - name: Find project dir
         id: proj
         run: |
           F=$(find . -name settings.gradle.kts | head -n 1)
-          if [ -z "$F" ]; then echo "settings.gradle.kts не найден"; exit 1; fi
+          if [ -z "$F" ]; then
+            echo "::error::В репозитории нет Android-проекта (settings.gradle.kts). Загрузите файлы из SteamFreeGameClaimer.zip в репозиторий или положите сам zip в корень."
+            exit 1
+          fi
           echo "dir=$(dirname "$F")" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK
