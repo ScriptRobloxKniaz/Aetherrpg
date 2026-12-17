@@ -48,7 +48,21 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+
+      # При падении — выводим только суть ошибки (на странице запуска, в Summary)
+      - name: Show errors
+        if: failure()
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          {
+            echo '## Ошибки сборки'
+            echo '```'
+            grep -E "^e: |^w: .*error|What went wrong|Could not|> Task .* FAILED|Unresolved|error:" -A2 build.log | grep -v "^\s*at " | head -80
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
