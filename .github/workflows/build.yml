@@ -7,6 +7,13 @@ on:
 permissions:
   contents: write
 
+env:
+  # Необязательно: свой ключ подписи из GitHub Secrets (Settings → Secrets and variables → Actions)
+  KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+  KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+  KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+  KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,8 +25,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Android SDK уже есть на ubuntu-latest — отдельный setup-android не нужен.
-      # Только принимаем лицензии, чтобы Gradle мог докачать platform/build-tools.
+      # Android SDK уже есть на ubuntu-latest. Принимаем лицензии, чтобы Gradle мог докачать platform/build-tools.
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
@@ -35,22 +41,28 @@ jobs:
             if [ -n "$Z" ]; then unzip -q "$Z" -d _unzipped; fi
           fi
 
-      # Ищем папку, где лежит settings.gradle.kts (работает и если проект в подпапке)
+      # Ищем папку, где лежит settings.gradle.kts
       - name: Find project dir
         id: proj
         run: |
           F=$(find . -name settings.gradle.kts | head -n 1)
           if [ -z "$F" ]; then
-            echo "::error::В репозитории нет Android-проекта (settings.gradle.kts). Загрузите файлы из SteamFreeGameClaimer.zip в репозиторий или положите сам zip в корень."
+            echo "::error::В репозитории нет Android-проекта (settings.gradle.kts)."
             exit 1
           fi
           echo "dir=$(dirname "$F")" >> "$GITHUB_OUTPUT"
 
-      - name: Build debug APK
+      - name: Restore signing key from secrets (optional)
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+          gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
 
       # При падении — выводим только суть ошибки (на странице запуска, в Summary)
       - name: Show errors
@@ -58,23 +70,29 @@ jobs:
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
           {
-            echo '## Ошибки сборки'
+            echo '## Build errors'
             echo '```'
-            grep -E "^e: |^w: .*error|What went wrong|Could not|> Task .* FAILED|Unresolved|error:" -A2 build.log | grep -v "^\s*at " | head -80
+            grep -E "^e: |What went wrong|Could not|> Task .* FAILED|Unresolved|error:" -A2 build.log | grep -v "^\s*at " | head -80
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare APK (stable file name)
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk dist/SteamFreeGameClaimer.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SteamFreeGameClaimer-debug-apk
-          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          name: SteamFreeGameClaimer-apk
+          path: ${{ steps.proj.outputs.dir }}/dist/SteamFreeGameClaimer.apk
 
+      # Публикуем APK в Releases — ссылка для скачивания всегда ведёт на свежую версию
       - name: Publish release
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Build ${{ github.run_number }}
-          files: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
-          
+          files: ${{ steps.proj.outputs.dir }}/dist/SteamFreeGameClaimer.apk
